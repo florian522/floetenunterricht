@@ -106,6 +106,14 @@ h3 { margin: 0 0 4px; font-family: var(--serif); font-weight: 600; font-size: 21
 .pill.ok { background: var(--lime-soft); color: var(--lime-ink); }
 .pill.open { background: var(--peach); color: var(--peach-ink); }
 .pill.later { background: var(--green-soft); color: var(--green); }
+a.btn { color: var(--ink); }
+.anm { margin: 0 0 22px; border-color: var(--lime); }
+.anm-title { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-family: var(--serif); font-size: 19px; font-weight: 600; }
+.anm-count { padding: 1px 9px; border-radius: 999px; background: var(--lime); color: #2A330A; font-family: var(--sans); font-size: 13px; font-weight: 700; }
+.home-tools { margin-top: 26px; }
+.dl { margin: 6px 0 4px; display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 15px; }
+.dl dt { color: var(--muted); }
+.dl dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 .empty { padding: 34px 18px; border: 1.5px dashed var(--line); border-radius: 16px; text-align: center; }
 .empty p { margin: 0 0 16px; color: var(--muted); }
 .add { margin-top: 14px; }
@@ -449,6 +457,7 @@ const Sync = (() => {
       await DB.putMany(merged);
       items = merged;
       refresh();
+      loadAnm();
       lastSync = new Date();
       setState('ok');
       await flush();
@@ -474,8 +483,17 @@ const Sync = (() => {
     } finally { clearTimeout(t); }
   }
 
+  async function anm(method, id, body) {
+    if (!server || !server.token || PREVIEW) return null;
+    const base = `/api/collections/anmeldungen/records`;
+    if (method === 'list') return api(`${base}?perPage=100&sort=-created&filter=${encodeURIComponent("status='neu'")}`);
+    if (method === 'patch') return api(`${base}/${id}`, { method: 'PATCH', body });
+    if (method === 'delete') return api(`${base}/${id}`, { method: 'DELETE' });
+    return null;
+  }
+
   return {
-    init, login, logout, queue, sync, sendMail,
+    init, login, logout, queue, sync, sendMail, anm,
     get canSend() { return !PREVIEW && !!(server && server.token); },
     onChange: f => listeners.add(f),
     get state() { return state; },
@@ -573,9 +591,98 @@ function renderHome(app) {
     <h1>Flötenunterricht</h1>
     <p class="lead">${esc(lead)}</p>
     ${PREVIEW ? '<p class="note">Das ist die Vorschau. Alles bleibt nur in diesem Browser. Auf kobel.kraus-kalbach.de verbindest du die App in den Einstellungen mit eurem Server.</p>' : ''}
+    ${ANM.length ? `<div class="list anm"><div class="row" style="cursor:default"><span class="anm-title">Neue Anmeldungen <span class="anm-count">${ANM.length}</span></span></div>${ANM.map(anmRow).join('')}</div>` : ''}
     ${act.length ? `<div class="list">${act.map(studentRow).join('')}</div><button class="btn primary wide add" data-act="new-student">Schüler anlegen</button>`
       : `<div class="empty"><p>Leg den ersten Schüler an. Danach kannst du Vertrag, Berichte und Zahlungen pflegen.</p><button class="btn primary" data-act="new-student">Schüler anlegen</button></div>`}
-    ${old.length ? `<details class="old"><summary>Ehemalige (${old.length})</summary><div class="list">${old.map(studentRow).join('')}</div></details>` : ''}`;
+    ${old.length ? `<details class="old"><summary>Ehemalige (${old.length})</summary><div class="list">${old.map(studentRow).join('')}</div></details>` : ''}
+    <div class="actions home-tools"><button class="btn" data-act="anm-link">Anmelde-Link teilen</button><button class="btn" data-act="anm-pdf">Anmeldebogen (PDF)</button></div>`;
+}
+
+/* ---------- Online-Anmeldungen ---------- */
+const ANMELDE_URL = 'https://kobel.kraus-kalbach.de/anmeldung';
+let ANM = [];
+async function loadAnm() {
+  try {
+    const d = await Sync.anm('list');
+    ANM = d && Array.isArray(d.items) ? d.items : [];
+  } catch { ANM = []; }
+  if (view.name === 'home') render();
+}
+const anmKid = a => [a.kind_vorname, a.kind_nachname].filter(Boolean).join(' ') || 'Ohne Namen';
+const fmtAnmDate = s => (s ? new Date(String(s).replace(' ', 'T')).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '');
+const fmtBeginn = s => (/^\d{4}-\d{2}$/.test(s || '') ? `${MONATE[+s.slice(5, 7) - 1]} ${s.slice(0, 4)}` : fmtDate(s));
+function anmRow(a) {
+  const ini = ((a.kind_vorname || '?').charAt(0) + (a.kind_nachname || '').charAt(0)).toUpperCase();
+  const sub = [a.eltern_name, `${Number(a.dauer) === 45 ? 45 : 30} Min.`, a.schnupper ? 'Schnupperstunde' : '', `vom ${fmtAnmDate(a.created)}`].filter(Boolean).join(', ');
+  return `<button class="row" data-anm="${esc(a.id)}">
+    <span class="avatar" aria-hidden="true">${esc(ini)}</span>
+    <span class="row-main"><span class="row-title">${esc(anmKid(a))}</span><span class="row-sub">${esc(sub)}</span></span>
+    <span class="pill open">neu</span></button>`;
+}
+function anmSheet(id) {
+  const a = ANM.find(x => x.id === id); if (!a) return;
+  const rows = [
+    ['Kind', anmKid(a)], ['Geburtsdatum', fmtDate(a.kind_geburtsdatum)], ['Eltern', a.eltern_name],
+    ['Anschrift', [a.strasse, a.ort].filter(Boolean).join(', ')], ['Telefon', a.telefon], ['E-Mail', a.email],
+    ['Dauer', `${Number(a.dauer) === 45 ? 45 : 30} Minuten`], ['Wunschzeiten', a.wunschzeiten], ['Beginn', fmtBeginn(a.beginn)],
+    ['Schnupperstunde', a.schnupper ? 'ja' : 'nein'], ['Anmerkung', a.anmerkung], ['Eingegangen', fmtAnmDate(a.created)],
+  ].filter(r => r[1]);
+  openSheet(`<h3>Anmeldung ${esc(anmKid(a))}</h3>
+    <dl class="dl">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <div class="sheet-actions">
+      <button class="btn primary" data-a="take">Übernehmen und Schüler anlegen</button>
+      ${a.telefon ? `<a class="btn" href="tel:${esc(String(a.telefon).replace(/[^\d+]/g, ''))}">Anrufen</a>` : ''}
+      <button class="btn danger" data-a="del">Anmeldung löschen</button>
+      <button class="btn ghost" data-a="close">Schließen</button>
+    </div>`, card => {
+    card.addEventListener('click', async e => {
+      const b = e.target.closest('[data-a]'); if (!b) return;
+      if (b.dataset.a === 'close') return closeSheet();
+      if (b.dataset.a === 'take') { closeSheet(); return takeAnm(a); }
+      if (b.dataset.a === 'del') {
+        closeSheet();
+        if (!(await confirmSheet('Anmeldung löschen?', `Die Anmeldung von ${anmKid(a)} wird endgültig gelöscht.`, 'Löschen'))) return;
+        try { await Sync.anm('delete', a.id); ANM = ANM.filter(x => x.id !== a.id); render(); toast('Anmeldung gelöscht'); }
+        catch (err) { toast(err.message || 'Löschen hat nicht geklappt.'); }
+      }
+    });
+  });
+}
+function takeAnm(a) {
+  const notiz = [
+    `Online-Anmeldung vom ${fmtAnmDate(a.created)}`,
+    a.wunschzeiten ? `Wunschzeiten: ${a.wunschzeiten}` : '',
+    `Schnupperstunde: ${a.schnupper ? 'ja' : 'nein'}`,
+    a.anmerkung ? `Anmerkung: ${a.anmerkung}` : '',
+  ].filter(Boolean).join('\n');
+  const beginn = /^\d{4}-\d{2}$/.test(a.beginn || '') ? `${a.beginn}-01` : /^\d{4}-\d{2}-\d{2}$/.test(a.beginn || '') ? a.beginn : '';
+  const draft = {
+    kind: 'schueler', vorname: a.kind_vorname || '', nachname: a.kind_nachname || '',
+    geburtsdatum: /^\d{4}-\d{2}-\d{2}$/.test(a.kind_geburtsdatum || '') ? a.kind_geburtsdatum : '',
+    dauer: Number(a.dauer) === 45 ? 45 : 30, beginn, notiz, zahlungen: {},
+    eltern: { name: a.eltern_name || '', strasse: a.strasse || '', ort: a.ort || '', telefon: a.telefon || '', email: a.email || '' },
+  };
+  go({ name: 'student-form', draft, anmId: a.id });
+  dirty = true;
+  toast('Daten übernommen. Ergänze Tag, Uhrzeit und Beginn, dann speichern.');
+}
+function shareAnmLink() {
+  openSheet(`<h3>Link zur Online-Anmeldung</h3>
+    <p class="hint">${esc(ANMELDE_URL)}</p>
+    <div class="sheet-actions">
+      ${navigator.share ? '<button class="btn primary" data-l="share">Teilen, z. B. per WhatsApp</button>' : ''}
+      <button class="btn${navigator.share ? '' : ' primary'}" data-l="copy">Link kopieren</button>
+      <a class="btn" href="${esc(ANMELDE_URL)}" target="_blank" rel="noopener">Formular ansehen</a>
+      <button class="btn ghost" data-l="close">Schließen</button>
+    </div>`, card => {
+    card.addEventListener('click', async e => {
+      const b = e.target.closest('[data-l]'); if (!b) return;
+      const a = b.dataset.l;
+      if (a === 'close') return closeSheet();
+      if (a === 'copy') { try { await navigator.clipboard.writeText(ANMELDE_URL); toast('Link kopiert'); closeSheet(); } catch { toast('Kopieren ging nicht. Halte den Link gedrückt und kopiere ihn.'); } }
+      if (a === 'share') { try { await navigator.share({ title: 'Anmeldung Flötenunterricht', text: 'Hier kannst du dein Kind zum Flötenunterricht anmelden:', url: ANMELDE_URL }); closeSheet(); } catch { /* abgebrochen */ } }
+    });
+  });
 }
 
 /* ---------- Schüler ---------- */
@@ -703,9 +810,14 @@ async function saveStudent() {
   if (!String(d.vorname || '').trim()) { toast('Bitte mindestens den Vornamen eintragen.'); $('[name="vorname"]').focus(); return; }
   if (d.ende && d.beginn && d.ende < d.beginn) { toast('„Gekündigt zum“ liegt vor dem Vertragsbeginn.'); return; }
   const isNew = !d.id;
+  const anmId = view.anmId;
   if (isNew) d.id = uid();
   await saveItem(d);
   dirty = false;
+  if (anmId) {
+    try { await Sync.anm('patch', anmId, { status: 'uebernommen' }); ANM = ANM.filter(x => x.id !== anmId); }
+    catch { toast('Schüler gespeichert, die Anmeldung konnte aber nicht als übernommen markiert werden.'); }
+  }
   toast(isNew ? 'Schüler angelegt' : 'Gespeichert');
   if (isNew) { stack.pop(); stack.push({ name: 'home' }); go({ name: 'student', id: d.id }, true); }
   else { view = stack.pop() || { name: 'student', id: d.id }; render(); }
@@ -895,7 +1007,7 @@ function makePdf(jsPDF, title, footer) {
         if (!cell.lines.length) cell.lines = [''];
         return cell;
       });
-      const h = Math.max(head ? 0 : (o.minH || 0), ...cells.map(c => c.lines.length * L + 2 * padY));
+      const h = Math.max(head ? 0 : (o.minH || 0), ...cells.map(c => Math.max(c.minH || 0, c.lines.length * L + 2 * padY)));
       p.ensure(h);
       let x = M; const y0 = p.y;
       cells.forEach((c, ci) => {
@@ -1039,6 +1151,44 @@ async function makeContractPdf(s) {
   ], [115, 55], { head: true, minH: 8.5 });
   p.h2('Änderungen');
   p.para('Änderungen dieser Gebührenordnung werden mindestens sechs Wochen vorher zum Monatsbeginn in Textform angekündigt (§ 3 des Vertrags).');
+  p.finish();
+  return p.doc;
+}
+
+async function makeAnmeldebogenPdf() {
+  const st = settings();
+  const { jsPDF } = await loadJsPdf();
+  const p = makePdf(jsPDF, 'Anmeldung zum Flötenunterricht', footerOf(st));
+  const G = st.gebuehren, L = st.lehrkraft;
+  const b = t => ({ t, b: true });
+  p.title('Anmeldung zum Flötenunterricht', `Einzelunterricht bei ${L.inhaber}, ${L.name}`);
+  p.table([
+    ['Leistung', 'Gebühr'],
+    ['Schnupperstunde (einmalig)', money(G.schnupper)],
+    ['Einzelunterricht 30 Minuten pro Woche', `${money(G.m30)} monatlich`],
+    ['Einzelunterricht 45 Minuten pro Woche', `${money(G.m45)} monatlich`],
+  ], [115, 55], { head: true, minH: 8 });
+  p.para(`Kommt ein Vertrag zustande, wird die Schnupperstunde mit dem ersten Monatsbeitrag verrechnet. Der erste Monat ist ein Probemonat: Beide Seiten können mit 7 Tagen Frist zum Monatsende kündigen. Danach gilt eine Kündigungsfrist von drei Monaten zum Monatsende. Der Monatsbeitrag ist ein Jahresbeitrag in zwölf gleichen Raten und läuft auch in den Ferien weiter. Preise gültig ab ${fmtDate(G.stand)}.`, { size: 9.5 });
+  p.h2('Das Kind');
+  p.table([[b('Vorname'), ''], [b('Nachname'), ''], [b('Geburtsdatum'), '']], [45, 125], { minH: 10 });
+  p.h2('Eltern');
+  p.table([[b('Name'), ''], [b('Straße, Hausnummer'), ''], [b('PLZ, Ort'), ''], [b('Telefon'), ''], [b('E-Mail'), '']], [45, 125], { minH: 10 });
+  p.ensure(92);
+  p.h2('Unterricht');
+  p.table([
+    [b('Dauer'), { box: [{ label: '30 Minuten pro Woche' }, { label: '45 Minuten pro Woche' }] }],
+    [b('Wann passt es euch?'), { t: '', minH: 16 }],
+    [b('Gewünschter Beginn'), ''],
+    [b('Schnupperstunde'), { box: [{ label: 'ja, zuerst eine Schnupperstunde' }, { label: 'nein' }] }],
+    [b('Anmerkungen'), { t: '', minH: 20 }],
+  ], [45, 125], { minH: 10 });
+  p.h2('Datenschutz');
+  p.para(`Verantwortlich: ${[L.name, L.inhaber, L.strasse, L.ort].filter(Boolean).join(', ')}, ${L.email}. Die Angaben werden nur verwendet, um die Anmeldung zu bearbeiten, den Unterricht zu planen und gegebenenfalls den Unterrichtsvertrag durchzuführen (Art. 6 Abs. 1 lit. b DSGVO). Sie werden auf unserem eigenen Server gespeichert und nicht an Dritte weitergegeben. Kommt kein Vertrag zustande, werden sie spätestens nach sechs Monaten gelöscht. Du hast das Recht auf Auskunft, Berichtigung, Löschung und Widerspruch sowie auf Beschwerde bei der Datenschutz-Aufsichtsbehörde (in Hessen: HBDI).`, { size: 9 });
+  p.table([[{ box: [{ label: 'Ich habe den Datenschutzhinweis gelesen und bin einverstanden.' }] }]], [170], { size: 9.5 });
+  p.para('Die Anmeldung ist noch kein Vertrag. Den Unterrichtsvertrag bekommst du, sobald wir den Termin abgestimmt haben.', { size: 9.5 });
+  p.ensure(30);
+  p.table([['Ort, Datum', 'Unterschrift (bei Minderjährigen: Erziehungsberechtigte)'], ['', '']], [70, 100], { head: true, minH: 14 });
+  p.para(`Gern auch online: ${ANMELDE_URL}`, { size: 9, color: PDF_C.muted });
   p.finish();
   return p.doc;
 }
@@ -1562,6 +1712,8 @@ function toast(msg) {
 
 /* ---------- Klicks ---------- */
 document.addEventListener('click', async e => {
+  const anmBtn = e.target.closest('[data-anm]');
+  if (anmBtn) return anmSheet(anmBtn.dataset.anm);
   const open = e.target.closest('[data-open]');
   if (open) return go({ name: 'student', id: open.dataset.open });
   const les = e.target.closest('[data-lesson]');
@@ -1627,6 +1779,14 @@ document.addEventListener('click', async e => {
       const doc = await makeReportPdf(s, l);
       mailSheet(s, l, doc);
     } catch { toast('Die PDF konnte nicht erstellt werden. Bist du online?'); }
+    finally { act.disabled = false; }
+    return;
+  }
+  if (a === 'anm-link') return shareAnmLink();
+  if (a === 'anm-pdf') {
+    act.disabled = true;
+    try { const doc = await makeAnmeldebogenPdf(); offerPdf({ doc, filename: 'Anmeldebogen_Floetenunterricht.pdf', title: 'Anmeldebogen ist fertig' }); }
+    catch { toast('Die PDF konnte nicht erstellt werden. Bist du online?'); }
     finally { act.disabled = false; }
     return;
   }
